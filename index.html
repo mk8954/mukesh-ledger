@@ -109,21 +109,27 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-html, body {
+html {
   margin: 0;
   padding: 0;
   background-color: var(--bg);
-  color: var(--text);
-  min-height: 100dvh;
-  overflow-x: hidden;
-  overscroll-behavior-y: none;
-  transition: background-color 0.2s ease, color 0.2s ease;
+  height: auto;
+  overflow-y: auto;
 }
 
 body {
-  padding-bottom: calc(92px + env(safe-area-inset-bottom, 0px));
-  max-width: 480px;
   margin: 0 auto;
+  padding: 0 0 calc(112px + env(safe-area-inset-bottom, 0px)) 0;
+  min-height: 100dvh;
+  height: auto;
+  max-width: 480px;
+  background-color: var(--bg);
+  color: var(--text);
+  overflow-x: clip;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  transition: background-color 0.2s ease, color 0.2s ease;
 }
 
 .num {
@@ -1488,8 +1494,10 @@ tr:last-child td { border-bottom: none; }
   border-top: 1px solid var(--border-strong);
   border-radius: 26px 26px 0 0;
   padding: 12px 20px calc(22px + env(safe-area-inset-bottom, 0px));
-  max-height: 88vh;
+  max-height: 85dvh;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   animation: slideUp 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -1517,6 +1525,7 @@ tr:last-child td { border-bottom: none; }
   justify-content: center;
   flex-direction: column;
   z-index: 9998;
+  pointer-events: none;
   visibility: hidden;
   opacity: 0;
   transition: opacity 0.25s ease;
@@ -2725,7 +2734,7 @@ function showTab(id) {
 
     const target = document.getElementById(id);
     if (target) target.classList.remove('hidden');
-    window.scrollTo({ top: 0, behavior: 'instant' });
+    window.scrollTo(0, 0);
 
     if (id === 'scr-pulse') {
         renderMonthlySummary();
@@ -4441,6 +4450,7 @@ function resetForm() {
 
 function showLoader(text = "Processing…") {
     const l = document.getElementById('loader');
+    l.style.pointerEvents = "auto";
     l.style.visibility = "visible";
     l.style.opacity = "1";
     l.querySelector("p").innerText = text;
@@ -4449,6 +4459,7 @@ function showLoader(text = "Processing…") {
 function hideLoader() {
     const l = document.getElementById('loader');
     l.style.opacity = "0";
+    l.style.pointerEvents = "none";
     setTimeout(() => { l.style.visibility = "hidden"; }, 260);
 }
 
