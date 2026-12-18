@@ -2131,6 +2131,12 @@ tr:last-child td { border-bottom: none; }
       </div>
     </div>
 
+    <div class="ov-row" onclick="toggleBiometric()">
+      <div class="circle-icon"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11c0 3-1 5-2.5 7"/><path d="M8 15c.5-1 1-2.5 1-4a3 3 0 0 1 6 0c0 2.5-.7 5-2 7"/><path d="M5 12a7 7 0 0 1 14 0c0 2-.3 4-1 6"/><path d="M5 17c.4-1.6.6-3.2.6-5"/></svg></div>
+      <div class="ov-row-body"><div class="ov-row-title">Fingerprint unlock</div><div class="ov-row-sub" id="bioStatusText">Checking…</div></div>
+      <div class="ov-row-right"><span class="chevron"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg></span></div>
+    </div>
+
     <div class="ov-row" onclick="toggleSettingsDrawer('adjDrawer')">
       <div class="circle-icon">
         <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
@@ -2575,6 +2581,7 @@ tr:last-child td { border-bottom: none; }
     <button class="pin-key" onclick="pinKey('0')">0</button>
     <button class="pin-key" onclick="pinDel()" style="font-size:18px; color:var(--text-secondary);">⌫</button>
   </div>
+  <button id="bioBtn" type="button" class="mini-btn" style="display:none; margin-top:22px;" onclick="bioUnlock()">Use fingerprint</button>
 </div>
 
 <!-- v3 modals -->
@@ -4955,48 +4962,105 @@ function hideLoader() {
     setTimeout(() => { l.style.visibility = "hidden"; }, 260);
 }
 
-// ============== PIN Security & Instant Lock ==============
+// ============== PIN Security, Fingerprint & Auto-lock ==============
 let pinBuffer = '';
+let pinBusy = false;
+const AUTO_LOCK_MS = 2 * 60 * 1000;
+
+function hasPin() { return !!(localStorage.getItem('appPinHash') || localStorage.getItem('appPin')); }
+const canHash = () => !!(window.crypto && crypto.subtle);
+const toHex = b => Array.from(new Uint8Array(b)).map(x => x.toString(16).padStart(2, '0')).join('');
+async function pinHash(pin, saltHex) {
+    const salt = new Uint8Array(saltHex.match(/../g).map(h => parseInt(h, 16)));
+    const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+    return toHex(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 150000, hash: 'SHA-256' }, key, 256));
+}
+async function makePinRecord(pin) {
+    const salt = toHex(crypto.getRandomValues(new Uint8Array(16)));
+    return 'v1:' + salt + ':' + await pinHash(pin, salt);
+}
+async function pinMatches(pin) {
+    const rec = localStorage.getItem('appPinHash');
+    if (rec) {
+        const parts = rec.split(':');
+        return parts.length === 3 && (await pinHash(pin, parts[1])) === parts[2];
+    }
+    const legacy = localStorage.getItem('appPin');
+    if (legacy && pin === legacy) {
+        // Upgrade an old plain-text PIN to a hashed one on first successful unlock
+        if (canHash()) {
+            try { localStorage.setItem('appPinHash', await makePinRecord(pin)); localStorage.removeItem('appPin'); } catch (e) {}
+        }
+        return true;
+    }
+    return false;
+}
 
 function pinKey(digit) {
-    if (pinBuffer.length >= 4) return;
+    if (pinBusy || pinBuffer.length >= 4) return;
     pinBuffer += digit;
     updatePinDots();
-    if (pinBuffer.length === 4) setTimeout(checkPin, 120);
+    if (pinBuffer.length === 4) setTimeout(checkPin, 80);
 }
-
-function pinDel() {
-    pinBuffer = pinBuffer.slice(0, -1);
-    updatePinDots();
-}
-
+function pinDel() { pinBuffer = pinBuffer.slice(0, -1); updatePinDots(); }
 function updatePinDots() {
     for (let i = 0; i < 4; i++) {
         const dot = document.getElementById('pd' + i);
         if (dot) dot.classList.toggle('filled', i < pinBuffer.length);
     }
 }
+function unlockApp() {
+    pinBuffer = '';
+    updatePinDots();
+    localStorage.removeItem('pinFails');
+    localStorage.removeItem('pinLockUntil');
+    document.getElementById('pinScreen').style.display = 'none';
+    homeAnimate = true;
+    try { renderNetWorth(); renderSparkline(); } catch (e) {}
+}
+function setPinPrompt(t) { const el = document.getElementById('pinPrompt'); if (el) el.innerText = t; }
 
-function checkPin() {
-    const stored = localStorage.getItem('appPin');
-    if (pinBuffer === stored) {
-        pinBuffer = '';
-        updatePinDots();
-        document.getElementById('pinScreen').style.display = 'none';
-    } else {
-        pinBuffer = '';
-        updatePinDots();
-        document.getElementById('pinPrompt').innerText = 'Wrong PIN — try again';
-        document.getElementById('pinDots').classList.add('pin-shake');
-        setTimeout(() => {
-            document.getElementById('pinDots').classList.remove('pin-shake');
-            document.getElementById('pinPrompt').innerText = 'Enter PIN to continue';
-        }, 600);
+async function checkPin() {
+    const until = Number(localStorage.getItem('pinLockUntil')) || 0;
+    if (Date.now() < until) {
+        pinBuffer = ''; updatePinDots();
+        return setPinPrompt(`Too many tries. Wait ${Math.ceil((until - Date.now()) / 1000)}s`);
     }
+    pinBusy = true;
+    let ok = false;
+    try { ok = await pinMatches(pinBuffer); } catch (e) { ok = false; }
+    pinBusy = false;
+    if (ok) return unlockApp();
+    pinBuffer = '';
+    updatePinDots();
+    const fails = (Number(localStorage.getItem('pinFails')) || 0) + 1;
+    localStorage.setItem('pinFails', String(fails));
+    let msg = 'Wrong PIN, try again';
+    if (fails % 5 === 0) {
+        const wait = Math.min(600, 30 * Math.pow(2, fails / 5 - 1));
+        localStorage.setItem('pinLockUntil', String(Date.now() + wait * 1000));
+        msg = `Too many tries. Wait ${wait}s`;
+    }
+    setPinPrompt(msg);
+    document.getElementById('pinDots').classList.add('pin-shake');
+    setTimeout(() => {
+        document.getElementById('pinDots').classList.remove('pin-shake');
+        if (!msg.startsWith('Too many')) setPinPrompt('Enter PIN to continue');
+    }, 700);
 }
 
+function showLock(autoBio) {
+    pinBuffer = '';
+    updatePinDots();
+    setPinPrompt('Enter PIN to continue');
+    const hasBio = !!localStorage.getItem('bioCred');
+    const b = document.getElementById('bioBtn');
+    if (b) b.style.display = hasBio ? '' : 'none';
+    document.getElementById('pinScreen').style.display = 'flex';
+    if (hasBio && autoBio) setTimeout(bioUnlock, 250);
+}
 function lockAppNow() {
-    if (!localStorage.getItem('appPin')) {
+    if (!hasPin()) {
         showTab('scr-set');
         const drawer = document.getElementById('pinDrawer');
         if (drawer) drawer.classList.remove('hidden');
@@ -5006,27 +5070,31 @@ function lockAppNow() {
         }, 80);
         return showToast("Set a 4-digit PIN to enable Instant Lock");
     }
-    pinBuffer = '';
-    updatePinDots();
-    document.getElementById('pinPrompt').innerText = 'Enter PIN to continue';
-    document.getElementById('pinScreen').style.display = 'flex';
+    showLock(false);
 }
 
-function savePin() {
+async function savePin() {
     const p = document.getElementById('pinInput').value.trim();
     const c = document.getElementById('pinConfirm').value.trim();
     if (!/^\d{4}$/.test(p)) return showToast("PIN must be exactly 4 digits", 'error');
-    if (p !== c) return showToast("PINs don't match — re-enter both", 'error');
-    localStorage.setItem('appPin', p);
+    if (p !== c) return showToast("PINs don't match, re-enter both", 'error');
+    try {
+        if (canHash()) {
+            localStorage.setItem('appPinHash', await makePinRecord(p));
+            localStorage.removeItem('appPin');
+        } else {
+            localStorage.setItem('appPin', p);
+        }
+    } catch (e) { return showToast('Could not save PIN', 'error'); }
     document.getElementById('pinInput').value = '';
     document.getElementById('pinConfirm').value = '';
     renderPinStatus();
-    showToast("PIN active — tap the Lock icon anytime", 'ok');
+    showToast("PIN active. Tap the Lock icon anytime", 'ok');
 }
 
 function removePin() {
-    showConfirm("Remove PIN", "Remove your 4-digit PIN? Anyone with access to your device will be able to open the app.", () => {
-        localStorage.removeItem('appPin');
+    showConfirm("Remove PIN", "Remove your 4-digit PIN? Anyone with access to your device will be able to open the app. Fingerprint unlock will also be turned off.", () => {
+        ['appPin', 'appPinHash', 'bioCred', 'pinFails', 'pinLockUntil'].forEach(k => localStorage.removeItem(k));
         renderPinStatus();
         showToast("PIN removed");
     });
@@ -5035,13 +5103,73 @@ function removePin() {
 function renderPinStatus() {
     const el = document.getElementById('pinStatusText');
     const btn = document.getElementById('removePinBtn');
-    const hasPin = !!localStorage.getItem('appPin');
+    const has = hasPin();
     if (el) {
-        el.innerText = hasPin ? 'Active' : 'Not set';
-        el.style.color = hasPin ? 'var(--green-text)' : 'var(--muted)';
+        el.innerText = has ? 'Active · locks after 2 min away' : 'Not set';
+        el.style.color = has ? 'var(--green-text)' : 'var(--muted)';
     }
-    if (btn) btn.style.display = hasPin ? '' : 'none';
+    if (btn) btn.style.display = has ? '' : 'none';
+    const bio = document.getElementById('bioStatusText');
+    if (bio) {
+        const on = !!localStorage.getItem('bioCred');
+        bio.innerText = on ? 'On' : (has ? 'Off, tap to turn on' : 'Set a PIN first');
+        bio.style.color = on ? 'var(--green-text)' : 'var(--muted)';
+    }
 }
+
+// ---- Fingerprint (phone's own fingerprint / screen-lock prompt via WebAuthn) ----
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function bioAvailable() {
+    try {
+        return !!(window.isSecureContext && window.PublicKeyCredential && navigator.credentials &&
+            await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable());
+    } catch (e) { return false; }
+}
+async function toggleBiometric() {
+    if (localStorage.getItem('bioCred')) {
+        return showConfirm('Turn off fingerprint', 'Fingerprint unlock will be turned off. Your PIN still works.', () => {
+            localStorage.removeItem('bioCred'); renderPinStatus(); showToast('Fingerprint unlock off');
+        });
+    }
+    if (!hasPin()) return showToast('Set a PIN first. It stays as your backup.', 'error');
+    if (!(await bioAvailable())) return showToast('Fingerprint not available here. Check the phone has a fingerprint or screen lock set up.', 'error');
+    try {
+        const cred = await navigator.credentials.create({ publicKey: {
+            challenge: crypto.getRandomValues(new Uint8Array(32)),
+            rp: { name: 'Expense Tracker' },
+            user: { id: crypto.getRandomValues(new Uint8Array(16)), name: 'owner', displayName: 'Owner' },
+            pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+            authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'discouraged' },
+            timeout: 60000
+        } });
+        localStorage.setItem('bioCred', b64(cred.rawId));
+        renderPinStatus();
+        showToast('Fingerprint unlock is on', 'ok');
+    } catch (e) {
+        showToast(e && e.name === 'NotAllowedError' ? 'Cancelled' : 'Could not set up fingerprint', 'error');
+    }
+}
+async function bioUnlock() {
+    const id = localStorage.getItem('bioCred');
+    if (!id) return;
+    try {
+        await navigator.credentials.get({ publicKey: {
+            challenge: crypto.getRandomValues(new Uint8Array(32)),
+            allowCredentials: [{ type: 'public-key', id: unb64(id), transports: ['internal'] }],
+            userVerification: 'required', timeout: 60000
+        } });
+        unlockApp();
+    } catch (e) { setPinPrompt('Fingerprint not recognised. Enter PIN'); }
+}
+
+// Auto-lock after being away from the app
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { hiddenAt = Date.now(); return; }
+    if (hiddenAt && hasPin() && Date.now() - hiddenAt > AUTO_LOCK_MS) showLock(true);
+    hiddenAt = 0;
+});
 
 // ============== v3: Budgets, Goals, Search, Backups, Look ==============
 function hexA(hex, a) {
@@ -5766,8 +5894,10 @@ setTodayDates();
 render();
 initV3();
 
-if (!localStorage.getItem('appPin')) {
+if (!hasPin()) {
     document.getElementById('pinScreen').style.display = 'none';
+} else {
+    showLock(true);
 }
 
 if ('serviceWorker' in navigator) {
